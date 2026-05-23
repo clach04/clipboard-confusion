@@ -261,7 +261,7 @@ def respond(start_response, status, body, content_type='text/plain; charset=utf-
     start_response(status, headers)
     return [payload]
 
-def parse_multipart_form_data(environ, boundary, max_size=None):
+def parse_multipart_form_data(environ, boundary, max_size=None, silent_truncate_uploads=True):
     """Parse multipart/form-data without using cgi module.
 
     Args:
@@ -275,11 +275,14 @@ def parse_multipart_form_data(environ, boundary, max_size=None):
     input_stream = environ['wsgi.input']
     content_length = int(environ.get('CONTENT_LENGTH', 0))
 
-    # Read the entire body
+    # Read the entire body ... maybe
     if max_size:
-        body = input_stream.read(min(content_length, max_size))
+        expected_read_len = min(content_length, max_size)  # lets just trust Content-Length..
+        if expected_read_len != content_length and not silent_truncate_uploads:
+            raise NotImplementedError('Payload too large and would be truncated to %r' % (max_size,))  # old message; upload file too large > %r
     else:
-        body = input_stream.read(content_length)
+        expected_read_len = content_length
+    body = input_stream.read(expected_read_len)
 
     # Parse multipart data
     boundary_bytes = b'--' + boundary.encode('utf-8')
@@ -363,8 +366,11 @@ def file_upload(environ, start_response):  # TODO append option
         return respond(start_response, '400 Bad Request', 'Missing boundary in content-type\n')
 
     try:
-        fields = parse_multipart_form_data(environ, boundary, max_size=MAX_UPLOAD_BYTES)
+        #fields = parse_multipart_form_data(environ, boundary, max_size=MAX_UPLOAD_BYTES)
+        fields = parse_multipart_form_data(environ, boundary, max_size=MAX_UPLOAD_BYTES, silent_truncate_uploads=False)
     except Exception as exc:
+        #import pdb; pdb.set_trace()
+        #issubclass(exc.__class__, NotImplementedError)
         return respond(start_response, '400 Bad Request', 'Invalid multipart payload: %s\n' % exc)
 
     # Find file fields
@@ -391,7 +397,7 @@ def file_upload(environ, start_response):  # TODO append option
         print('Content-Type: %s' % file_field.get('content_type', 'unknown'))
 
         total = len(file_field['content'])
-        if total > MAX_UPLOAD_BYTES:
+        if total > MAX_UPLOAD_BYTES:  # FIXME wrong place
             return respond(start_response, '400 Bad Request', 'upload file too large > %d\n' % (MAX_UPLOAD_BYTES,))
 
     # if we got here, chunk contains data - needs decoding and potentually newline strippping - we're assuming its a URL for now... not an actual full file upload
