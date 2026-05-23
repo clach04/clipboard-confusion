@@ -8,7 +8,7 @@
 version_tuple = __version_info__ = (0, 0, 3, 'git')
 version = version_string = __version__ = '.'.join(map(str, __version_info__))
 
-import cgi  # DeprecationWarning: 'cgi' is deprecated and slated for removal in Python 3.13
+
 import logging
 import os
 import socket
@@ -33,13 +33,14 @@ try:
     # Python 3.8 and later
     # py3
     from html import escape
-    from urllib.parse import quote, quote_plus
-    from urllib.parse import parse_qs
+    from urllib.parse import quote, quote_plus, parse_qs
 except ImportError:
-    # py2
-    from cgi import escape
-    from cgi import parse_qs
     from urllib import quote, quote_plus
+    # For Python 2 fallback
+    def parse_qs(qs, keep_blank_values=False, strict_parsing=False):
+        """Python 2 fallback for parse_qs"""
+        import cgi
+        return cgi.parse_qs(qs, keep_blank_values, strict_parsing)
 
 
 try:
@@ -260,22 +261,86 @@ def respond(start_response, status, body, content_type='text/plain; charset=utf-
     start_response(status, headers)
     return [payload]
 
-def iter_file_fields(field):
-    if isinstance(field, list):
-        for item in field:
-            for nested in iter_file_fields(item):
-                yield nested
-        return
+def parse_multipart_form_data(environ, boundary, max_size=None):
+    """Parse multipart/form-data without using cgi module.
 
-    if getattr(field, 'filename', None):
-        yield field
-        return
+    Args:
+        environ: WSGI environment dictionary
+        boundary: The multipart boundary string
+        max_size: Maximum total size to read (optional)
 
-    nested = getattr(field, 'list', None)
-    if nested:
-        for item in nested:
-            for nested_item in iter_file_fields(item):
-                yield nested_item
+    Returns:
+        Dictionary of form fields with filename, content, and other metadata
+    """
+    input_stream = environ['wsgi.input']
+    content_length = int(environ.get('CONTENT_LENGTH', 0))
+
+    # Read the entire body
+    if max_size:
+        body = input_stream.read(min(content_length, max_size))
+    else:
+        body = input_stream.read(content_length)
+
+    # Parse multipart data
+    boundary_bytes = b'--' + boundary.encode('utf-8')
+    parts = body.split(boundary_bytes)
+
+    fields = {}
+
+    for part in parts:
+        if not part or part == b'--' or part.endswith(b'--'):
+            continue
+
+        # Remove leading \r\n if present
+        if part.startswith(b'\r\n'):
+            part = part[2:]
+        if part.endswith(b'\r\n'):
+            part = part[:-2]
+
+        # Split headers and body
+        if b'\r\n\r\n' in part:
+            header_section, body_section = part.split(b'\r\n\r\n', 1)
+
+            # Parse headers
+            header_text = header_section.decode('utf-8', errors='replace')
+            headers = {}
+            for line in header_text.split('\r\n'):
+                if ':' in line:
+                    key, value = line.split(':', 1)
+                    headers[key.strip().lower()] = value.strip()
+
+            # Extract content
+            content = body_section
+
+            # Get field name
+            name = headers.get('content-disposition', '')
+            if 'name=' in name:
+                name_parts = name.split('name=')
+                if len(name_parts) > 1:
+                    name = name_parts[-1].strip().strip('"')
+
+            # Check for filename
+            filename = None
+            if 'filename=' in headers.get('content-disposition', ''):
+                fd_parts = headers['content-disposition'].split('filename=')
+                if len(fd_parts) > 1:
+                    filename = fd_parts[-1].strip().strip('"')
+
+            # Store field
+            field_info = {
+                'name': name,
+                'content': content,
+                'content_type': headers.get('content-type', 'text/plain'),
+            }
+            if filename:
+                field_info['filename'] = filename
+
+            if name not in fields:
+                fields[name] = []
+            fields[name].append(field_info)
+
+    return fields
+
 
 MAX_UPLOAD_BYTES = int(os.environ.get('MAX_UPLOAD_BYTES', 1024))  # no error check, if OS var not an integer crash and burn here
 def file_upload(environ, start_response):  # TODO append option
@@ -286,20 +351,28 @@ def file_upload(environ, start_response):  # TODO append option
     if not content_type.lower().startswith('multipart/form-data'):
         return respond(start_response, '400 Bad Request', 'Expected multipart/form-data\n')
 
+    # Extract boundary from content-type
+    boundary = ''
+    for part in content_type.split(';'):
+        part = part.strip()
+        if part.startswith('boundary='):
+            boundary = part[len('boundary='):].strip('"')
+            break
+
+    if not boundary:
+        return respond(start_response, '400 Bad Request', 'Missing boundary in content-type\n')
+
     try:
-        form = cgi.FieldStorage(
-            fp=environ['wsgi.input'],
-            environ=environ,
-            keep_blank_values=True,
-        )
+        fields = parse_multipart_form_data(environ, boundary, max_size=MAX_UPLOAD_BYTES)
     except Exception as exc:
         return respond(start_response, '400 Bad Request', 'Invalid multipart payload: %s\n' % exc)
 
+    # Find file fields
     file_fields = []
-    if getattr(form, 'list', None):
-        for item in form.list:
-            for file_item in iter_file_fields(item):
-                file_fields.append(file_item)
+    for name, field_list in fields.items():
+        for field in field_list:
+            if 'filename' in field:
+                file_fields.append(field)
 
     if not file_fields:
         return respond(start_response, '400 Bad Request', 'No uploaded file fields were provided\n')
@@ -310,32 +383,19 @@ def file_upload(environ, start_response):  # TODO append option
     else:
         append_to_clipboard = False
 
-    # TODO process....
-    print(dir(file_fields))
+    # Process uploaded files
+    print('Found %d file(s)' % len(file_fields))
     for file_field in file_fields:
-        print(dir(file_field))
-        print(file_field.filename or '<unnamed>')
-        print(file_field.length or -1)
+        print('File: %s' % file_field.get('filename', '<unnamed>'))
+        print('Size: %d bytes' % len(file_field['content']))
+        print('Content-Type: %s' % file_field.get('content_type', 'unknown'))
 
-        stream = file_field.file
-        if stream is None:
-            return respond(start_response, '400 Bad Request', 'Missing upload file\n')
-
-        total = 0
-        chunks = []
-        while True:
-            #print('DEBUG: read chunk..')
-            chunk = stream.read(1024)  # TODO is a re-read needed until EOF or max file size? I.e. actually chunk it properly... Suspect not...
-            if not chunk:
-                break  # hit EOF
-            chunks.append(chunk)
-            #print('DEBUG: %r' % (chunk,))
-            total += len(chunk)
-            if total > MAX_UPLOAD_BYTES:
-                return respond(start_response, '400 Bad Request', 'upload file too large > %d\n' % (MAX_UPLOAD_BYTES,))
+        total = len(file_field['content'])
+        if total > MAX_UPLOAD_BYTES:
+            return respond(start_response, '400 Bad Request', 'upload file too large > %d\n' % (MAX_UPLOAD_BYTES,))
 
     # if we got here, chunk contains data - needs decoding and potentually newline strippping - we're assuming its a URL for now... not an actual full file upload
-    complete_string = b''.join(chunks).decode('utf-8') # TODO review, is hardcoded reasonable?
+    complete_string = file_fields[0]['content'].decode('utf-8')  # TODO review, is hardcoded reasonable?
     complete_string = complete_string.rstrip()  # quick way to strip '\r\n'
     if append_to_clipboard:
         complete_string = clipboard_paste() + '\n' + complete_string
