@@ -20,7 +20,12 @@ Pure Python 2 and 3 in-memory, single document pastebin, with optional clipboard
 
 ## Setup
 
-To get started, *optionally* enable (server) clipboard support:
+To get started, you optionally instal anywsgi
+
+    python -m pip install anywsgi  # https://pypi.org/project/anywsgi/
+    python -m pip install https://github.com/clach04/anywsgi-py.git
+
+*optionally* enable (server) clipboard support:
 
     python -m pip install git+https://github.com/clach04/xerox.git
 
