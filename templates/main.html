@@ -85,12 +85,19 @@
     window.onload=init; /* <body onload="init()"> */
 </script>
 
+<style>
+    #permalinkQrcode img, #permalinkQrcode canvas {
+        max-width: 100%;
+        height: auto;
+        image-rendering: pixelated;
+    }
+</style>
 <script src="./qrcode.min.js"></script>
 <script>
     // Show the QR-Code of a "value" attribute (when the QR-Code icon is clicked).
     /*
         Where the parent node of the caller will have the qr code appended too - TODO consider using node directly?
-        value is used as string value to generate qrcode, if missing use parent with .value, or parent with .innerText
+        Use the explicit value, the live textarea value, or the saved clipboard text.
         if parent_node is passed in, use that as place to put qrcode, else parent of caller
     */
     function showQrCode(caller, value, parent_node)
@@ -112,13 +119,27 @@
             element.setAttribute('onclick', 'this.parentNode.removeChild(this);' );
         }
 
-        element.innerHTML += "<br>Click to close";
+        if (value == null) {
+            // innerText can be empty while the clipboard preview is collapsed.
+            value = caller.value != null ? caller.value : caller.textContent;
+        }
+        var options = value && QRCode.optionsForText(value);
+        if (!value) {
+            element.textContent = "There is no text to encode. Click to close.";
+        } else if (options === null) {
+            element.textContent = "This text is too long for one QR code. Shorten the text and try again. Click to close.";
+        } else {
+            element.textContent = "Click to close";
+            var code = document.createElement('div');
+            code.style.backgroundColor = "white";
+            code.style.padding = options.quietZone + "px";
+            element.appendChild(code);
+            new QRCode(code, options);
+        }
         parent_node.appendChild(element);
-        new QRCode(document.getElementById(element.id), value || caller.value || caller.innerText);
-        qrcodeImage = document.getElementById(element.id);
         // make sure QR code is actually shown - Workaround to deal with newly created element lag for transition.
-        window.getComputedStyle(qrcodeImage).opacity;
-        qrcodeImage.className = 'show';
+        window.getComputedStyle(element).opacity;
+        element.className = 'show';
         return false;
     }
 

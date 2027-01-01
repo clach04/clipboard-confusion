@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Clipboard Confusion QR code tests</title>
+<pre id="results">Running…</pre>
+<script src="../qrcode.min.js"></script>
+<script>
+    // Open this file in a browser. No server or network access is needed.
+    var results = document.getElementById("results");
+    var level = QRCode.CorrectLevel;
+    var cases = [
+        ["x".repeat(220), level.H],  // Version 15-H
+        ["x".repeat(1273), level.H],
+        ["x".repeat(1274), level.Q],
+        ["x".repeat(1664), level.M],
+        ["x".repeat(2332), level.L],
+        ["x".repeat(2953), level.L],
+        ["x".repeat(2954), null],
+        ["中文 text 💬".repeat(100), level.Q],
+        ["💬".repeat(739), null]
+    ];
+    cases.forEach(function (test) {
+        var text = test[0];
+        var expected = test[1];
+        var bytes = new TextEncoder().encode(text);
+        results.textContent = "Failed at " + bytes.length + " bytes";
+        var options = QRCode.optionsForText(text);
+        if (expected === null && options === null) return;
+        if (!options || options.correctLevel !== expected) throw new Error("Wrong capacity");
+        var qr = new QRCode(document.createElement("div"), options);
+        var actual = qr._oQRCode.dataList[0].parsedData;
+        if (actual.length !== bytes.length || bytes.some(function (b, i) { return b !== actual[i]; })) {
+            throw new Error("Encoded text differs from the input");
+        }
+    });
+    results.textContent = cases.length + " tests passed";
+</script>
